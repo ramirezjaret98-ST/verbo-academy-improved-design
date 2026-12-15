@@ -1391,6 +1391,7 @@ export type Database = {
       }
       custom_course_meta: {
         Row: {
+          cover_frame: Json | null
           cover_image: string | null
           created_at: string
           id: number
@@ -1400,6 +1401,7 @@ export type Database = {
           updated_at: string
         }
         Insert: {
+          cover_frame?: Json | null
           cover_image?: string | null
           created_at?: string
           id?: number
@@ -1409,6 +1411,7 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          cover_frame?: Json | null
           cover_image?: string | null
           created_at?: string
           id?: number

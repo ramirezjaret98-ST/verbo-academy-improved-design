@@ -13,12 +13,14 @@ import { registerRehydrate } from "@/lib/auth-rehydrate";
 import type { Database } from "@/integrations/supabase/types";
 import { hydrateUserIdBridge, legacyToUuid, uuidToLegacySync } from "@/lib/user-id-bridge";
 import type { CustomUnitKind } from "./custom-units-store";
+import { readCourseCoverFrame, type CourseCoverFrame } from "./course-cover-frame";
 
 export interface CustomCourseMeta {
   student_id: string;
   kind: CustomUnitKind;
   title: string;
   cover_image?: string;
+  cover_frame?: CourseCoverFrame;
 }
 
 export const DEFAULT_COURSE_TITLE: Record<CustomUnitKind, string> = {
@@ -36,6 +38,7 @@ function fromRow(row: MetaRow): CustomCourseMeta {
     kind: row.kind,
     title: row.title,
     cover_image: row.cover_image ?? undefined,
+    cover_frame: readCourseCoverFrame(row.cover_frame),
   };
 }
 
@@ -120,7 +123,7 @@ export function subscribeCourseMeta(cb: () => void): () => void {
 export async function saveCourseMeta(
   kind: CustomUnitKind,
   studentId: string,
-  patch: { title?: string; cover_image?: string | null },
+  patch: { title?: string; cover_image?: string | null; cover_frame?: CourseCoverFrame | null },
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const studentUuid = await legacyToUuid(studentId);
   if (!studentUuid) {
@@ -130,18 +133,21 @@ export async function saveCourseMeta(
   const prev = cache;
   const nextTitle = patch.title !== undefined ? patch.title : existing?.title ?? DEFAULT_COURSE_TITLE[kind];
   const nextCover = patch.cover_image !== undefined ? patch.cover_image ?? undefined : existing?.cover_image;
+  const nextFrame = patch.cover_frame !== undefined ? patch.cover_frame ?? undefined : existing?.cover_frame;
+  const card = { student_id: studentId, kind, title: nextTitle, cover_image: nextCover, cover_frame: nextFrame };
 
   cache = existing
-    ? cache.map((m) =>
-        m.kind === kind && m.student_id === studentId ? { ...m, title: nextTitle, cover_image: nextCover } : m,
-      )
-    : [...cache, { student_id: studentId, kind, title: nextTitle, cover_image: nextCover }];
+    ? cache.map((m) => m.kind === kind && m.student_id === studentId ? card : m)
+    : [...cache, card];
   notify();
 
   const { error } = await supabase
     .from("custom_course_meta")
     .upsert(
-      { student_id: studentUuid, kind, title: nextTitle, cover_image: nextCover ?? null },
+      {
+        student_id: studentUuid, kind, title: nextTitle, cover_image: nextCover ?? null,
+        ...(patch.cover_frame !== undefined ? { cover_frame: patch.cover_frame } : {}),
+      },
       { onConflict: "student_id,kind" },
     );
   if (error) {
