@@ -11,7 +11,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2, Unlock, Lock, FileDown, Crown, ArrowLeft, ArrowRight,
-  ImageIcon, LayoutGrid, Play, Sparkles, ChevronRight,
+  LayoutGrid, Play, Sparkles, ChevronRight,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { Card, Pill, StatRing } from "@/components/verbo/ui";
@@ -35,7 +35,9 @@ import {
 } from "@/lib/activities-store";
 import { ActivityRunner, UnitVideoPlayer } from "./student.courses";
 import type { CourseUnit } from "@/lib/product-courses-store";
-import { SignedDownloadTrigger, useSignedContentUrl } from "@/components/verbo/SignedMedia";
+import { SignedDownloadTrigger } from "@/components/verbo/SignedMedia";
+import { CourseCardCover } from "@/components/verbo/CourseCardCover";
+import type { CourseCoverFrame } from "@/lib/course-cover-frame";
 
 export const Route = createFileRoute("/student/my-course")({ component: Page });
 
@@ -110,6 +112,7 @@ function Page() {
     <CourseCardHero
       title={courseMeta?.title ?? "My VIP Course"}
       coverImage={courseMeta?.cover_image}
+      coverFrame={courseMeta?.cover_frame}
       unitsCount={units.length}
       doneCount={doneCount}
       badgeLabel="VIP Course"
@@ -123,10 +126,11 @@ function Page() {
 /* Course card — the single landing entry point                               */
 /* -------------------------------------------------------------------------- */
 export function CourseCardHero({
-  title, coverImage, unitsCount, doneCount, badgeLabel, badgeIcon: BadgeIcon, onOpen,
+  title, coverImage, coverFrame, unitsCount, doneCount, badgeLabel, badgeIcon, onOpen,
 }: {
   title: string;
   coverImage?: string;
+  coverFrame?: CourseCoverFrame;
   unitsCount: number;
   doneCount: number;
   badgeLabel: string;
@@ -134,10 +138,6 @@ export function CourseCardHero({
   onOpen: () => void;
 }) {
   const pct = unitsCount === 0 ? 0 : Math.round((doneCount / unitsCount) * 100);
-  // Course cover images live in the `content` bucket (uploaded via
-  // CustomUnitAdminBuilder) — resolve to a signed URL, same as everywhere
-  // else in this file. Passing undefined through is a harmless no-op.
-  const { url: resolvedCover } = useSignedContentUrl(coverImage);
   return (
     <div className="mx-auto max-w-md">
       <button
@@ -145,31 +145,7 @@ export function CourseCardHero({
         onClick={onOpen}
         className="verbo-ease-out-expo group relative block w-full overflow-hidden rounded-2xl border border-border text-left shadow-soft transition-all duration-300 hover:-translate-y-1 hover:shadow-2xl active:scale-[0.985]"
       >
-        <div className="relative aspect-[16/10] w-full overflow-hidden bg-gradient-to-br from-[#f38934] to-[#c2410c]">
-          {coverImage ? (
-            <div
-              className="verbo-ease-out-expo absolute inset-0 bg-cover bg-center transition-transform duration-700 group-hover:scale-[1.04]"
-              style={{ backgroundImage: `url(${resolvedCover})` }}
-            />
-          ) : (
-            <div className="absolute inset-0 flex items-center justify-center text-white/30">
-              <ImageIcon className="h-10 w-10" />
-            </div>
-          )}
-          <div
-            className="pointer-events-none absolute inset-0"
-            style={{
-              backgroundImage:
-                "linear-gradient(to top, rgba(1,20,32,0.88) 0%, rgba(1,20,32,0.55) 32%, rgba(1,20,32,0.10) 62%, rgba(1,20,32,0) 100%)",
-            }}
-          />
-          <div className="absolute inset-x-0 bottom-0 p-5">
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-semibold text-white backdrop-blur-md">
-              <BadgeIcon className="h-3 w-3" /> {badgeLabel}
-            </div>
-            <div className="mt-1.5 text-xl font-semibold leading-[1.1] tracking-[-0.02em] text-white">{title}</div>
-          </div>
-        </div>
+        <CourseCardCover title={title} image={coverImage} frame={coverFrame} badgeLabel={badgeLabel} badgeIcon={badgeIcon} />
         <div className="bg-card p-5">
           <div className="flex items-baseline justify-between">
             <span className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">{unitsCount} units</span>

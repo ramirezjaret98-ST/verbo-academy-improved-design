@@ -21,7 +21,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { LucideIcon } from "lucide-react";
 import {
   Plus, ArrowLeft, Pencil, Trash2, Lock, Unlock, FileDown, Link2, Upload,
-  CheckCircle2, Sparkles, ImageIcon, Video, LayoutGrid, Eye,
+  CheckCircle2, Sparkles, ImageIcon, Video, LayoutGrid, Eye, Crown,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { USERS, type User } from "@/lib/mock-data";
@@ -60,6 +60,8 @@ import { ActivityRunner } from "@/routes/student.courses";
 import type { CourseUnit } from "@/lib/product-courses-store";
 import { notifySuccess, notifyError } from "@/lib/notify";
 import { SignedDownloadTrigger, SignedImg } from "@/components/verbo/SignedMedia";
+import { CourseCardCover } from "@/components/verbo/CourseCardCover";
+import { courseCoverImageStyle, DEFAULT_COURSE_COVER_FRAME, type CourseCoverFrame } from "@/lib/course-cover-frame";
 
 export interface CustomUnitAdminConfig {
   kind: CustomUnitKind;
@@ -235,7 +237,9 @@ function StudentBuilder({ config, studentId, studentName, onBack }: {
       <div className="flex items-start justify-between gap-4">
         <div className="flex items-center gap-4">
           {courseMeta.cover_image ? (
-            <SignedImg src={courseMeta.cover_image} alt="" className="h-14 w-24 shrink-0 rounded-lg object-cover" />
+                <div className="h-14 w-24 shrink-0 overflow-hidden rounded-lg bg-secondary">
+                  <SignedImg src={courseMeta.cover_image} alt="" className="h-full w-full" style={courseCoverImageStyle(courseMeta.cover_frame)} />
+                </div>
           ) : (
             <div className="flex h-14 w-24 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
               <ImageIcon className="h-5 w-5" />
@@ -461,9 +465,11 @@ function CourseCardModal({ config, studentId, meta, onClose, onSaved }: {
 }) {
   const [title, setTitle] = useState(meta.title);
   const [cover, setCover] = useState(meta.cover_image ?? "");
+  const [frame, setFrame] = useState(meta.cover_frame ?? DEFAULT_COURSE_COVER_FRAME);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const isVip = config.kind === "vip";
 
   const handleFile = async (file?: File) => {
     if (!file) return;
@@ -475,12 +481,16 @@ function CourseCardModal({ config, studentId, meta, onClose, onSaved }: {
     setUploading(false);
     if (!res.ok) { setError(res.error); notifyError(res.error, { context: "Uploading cover image" }); return; }
     setCover(res.url);
+    setFrame(DEFAULT_COURSE_COVER_FRAME);
   };
 
   const handleSave = async () => {
     if (!title.trim()) return;
     setSaving(true);
-    const result = await saveCourseMeta(config.kind, studentId, { title: title.trim(), cover_image: cover || null });
+    const result = await saveCourseMeta(config.kind, studentId, {
+      title: title.trim(), cover_image: cover || null,
+      ...(isVip && cover ? { cover_frame: frame === DEFAULT_COURSE_COVER_FRAME ? null : frame } : {}),
+    });
     setSaving(false);
     if (!result.ok) { setError(result.error); notifyError(result.error, { context: "Saving course card" }); return; }
     notifySuccess("Course card saved.");
@@ -498,17 +508,49 @@ function CourseCardModal({ config, studentId, meta, onClose, onSaved }: {
         <Field label="Course Title">
           <input value={title} onChange={(e) => setTitle(e.target.value)} className={inputCls} placeholder="e.g. My VIP Course" />
         </Field>
-        <Field label="Cover Image" hint="Optional. Shown behind the title on the student's course card.">
+        {isVip && cover && <div className="space-y-3">
+          <p className="text-xs font-semibold text-foreground">Student preview</p>
+          <div className="mx-auto w-full max-w-md overflow-hidden rounded-2xl border border-border">
+            <CourseCardCover title={title.trim() || "My VIP Course"} image={cover} frame={frame} badgeLabel="VIP Course" badgeIcon={Crown} />
+          </div>
+          <fieldset disabled={saving || uploading} className="space-y-3 rounded-lg border border-border p-3">
+            <legend className="px-1 text-xs font-semibold">Adjust image</legend>
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <label className="text-xs font-medium">
+                Fit
+                <select className={inputCls} value={frame.fit} onChange={(event) => setFrame({ ...frame, fit: event.target.value === "contain" ? "contain" : "cover" })}>
+                  <option value="cover">Fill card</option>
+                  <option value="contain">Show full image</option>
+                </select>
+              </label>
+              <GhostButton onClick={() => setFrame(DEFAULT_COURSE_COVER_FRAME)}>Reset framing</GhostButton>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              {([
+                ["zoom", "Zoom", 1, 3, 0.05],
+                ["x", "Horizontal position", 0, 100, 1],
+                ["y", "Vertical position", 0, 100, 1],
+              ] as const).map(([key, label, min, max, step]) => (
+                <label key={key} className="block min-w-0 text-xs font-medium">
+                  {label} <span className="text-muted-foreground">{key === "zoom" ? Math.round(frame.zoom * 100) : frame[key]}%</span>
+                  <input type="range" className="mt-1 block w-full accent-primary" min={min} max={max} step={step}
+                    value={frame[key]} onChange={(event) => setFrame({ ...frame, [key]: event.target.valueAsNumber } satisfies CourseCoverFrame)} />
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        </div>}
+        <Field label="Cover Image" hint={isVip ? undefined : "Optional. Shown behind the title on the student's course card."}>
           <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-secondary/30 p-6 text-center">
-            {cover ? (
+            {cover && !isVip ? (
               <SignedImg src={cover} alt="Cover preview" className="mb-2 h-28 w-full max-w-xs rounded-lg object-cover" />
-            ) : (
+            ) : !cover && (
               <ImageIcon className="mb-2 h-7 w-7 text-muted-foreground" />
             )}
             <label className="mt-1 inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium text-foreground hover:bg-secondary">
               <Upload className="h-3.5 w-3.5" />
               {uploading ? "Uploading…" : cover ? "Replace image" : "Choose an image"}
-              <input type="file" accept="image/png,image/jpeg" className="sr-only" disabled={uploading} onChange={(e) => handleFile(e.target.files?.[0])} />
+              <input type="file" accept={isVip ? "image/png,image/jpeg,image/webp" : "image/png,image/jpeg"} className="sr-only" disabled={uploading || saving} onChange={(e) => handleFile(e.target.files?.[0])} />
             </label>
           </div>
           {error && <p className="mt-1.5 text-xs text-destructive">{error}</p>}
