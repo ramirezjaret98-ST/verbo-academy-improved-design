@@ -7,6 +7,8 @@ import { notifySuccess } from "@/lib/notify";
 import { isExternallyBlockedAt, refreshExternalSchedule } from "@/lib/external-schedule-store";
 import {
   loadAllSessions,
+  canRemoveUnusedSession,
+  removeUnusedSessions,
   createRecurringSessions,
   updateSession,
   updateSessionsBulk,
@@ -505,6 +507,10 @@ function StudentSessionsModal({
   const student = userById(studentId);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [bulkOpen, setBulkOpen] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [confirmation, setConfirmation] = useState<ExtSession[] | null>(null);
+  const [removing, setRemoving] = useState(false);
 
   const studentSessions = useMemo(
     () =>
@@ -513,6 +519,22 @@ function StudentSessionsModal({
         .sort((a, b) => Number(!!b.schedule_hold) - Number(!!a.schedule_hold) || +new Date(a.date_time) - +new Date(b.date_time)),
     [sessions, studentId],
   );
+
+  const removable = studentSessions.filter((session) => canRemoveUnusedSession(session, studentId));
+  const selected = removable.filter((session) => selectedIds.includes(session.id));
+
+  const confirmRemoval = async () => {
+    if (!confirmation || removing) return;
+    setRemoving(true);
+    const count = await removeUnusedSessions(studentId, confirmation);
+    setRemoving(false);
+    setConfirmation(null);
+    if (count === null) return;
+    setSelectedIds([]);
+    setSelecting(false);
+    hydrateStudents();
+    notifySuccess(count === 1 ? "Sesión eliminada. Horario liberado." : `${count} sesiones eliminadas. Horarios liberados.`);
+  };
 
   // Shared source of truth: the student's Video Call Link (Students profile).
   const currentTeamsLink = getStudentVideoLink(studentId) || `https://teams.microsoft.com/l/meetup/${studentId}`;
@@ -602,11 +624,27 @@ function StudentSessionsModal({
       }
       watermark={{ type: "text", value: "SESSIONS" }}
       maxWidth="max-w-3xl"
-      onClose={onClose}
+      onClose={() => { if (!removing) onClose(); }}
     >
       <div className="max-h-[75vh] overflow-y-auto p-6">
-        <div className="mb-5 flex justify-end">
+        <div className="mb-5 flex flex-wrap justify-end gap-2">
+          {(removable.length > 0 || selecting) && (
+            <GhostButton
+              disabled={removing}
+              onClick={() => {
+                setSelectedIds([]);
+                setConfirmation(null);
+                setEditingId(null);
+                setBulkOpen(false);
+                setSelecting(!selecting);
+              }}
+              className="!px-3 !py-2 text-xs text-destructive"
+            >
+              {selecting ? "Salir de la selección" : "Eliminar sesiones"}
+            </GhostButton>
+          )}
           <button
+            disabled={selecting}
             onClick={() => setBulkOpen((v) => !v)}
             className={`inline-flex cursor-pointer items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
               bulkOpen
@@ -618,6 +656,38 @@ function StudentSessionsModal({
           </button>
         </div>
 
+        {selecting && (
+          <div className="mb-4 rounded-lg border border-border p-3 text-sm">
+            {confirmation ? (
+              <>
+                <p className="font-semibold">¿Eliminar {confirmation.length} {confirmation.length === 1 ? "sesión" : "sesiones"} de {student?.name}?</p>
+                <p className="mt-1 text-muted-foreground">
+                  Se liberarán los horarios, se devolverán los créditos descontados de estas reservas y se eliminarán sus planeaciones. Confirma que estas sesiones no se impartieron.
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <GhostButton disabled={removing} onClick={() => setConfirmation(null)}>Volver</GhostButton>
+                  <button type="button" disabled={removing} onClick={() => void confirmRemoval()}
+                    className="cursor-pointer rounded-lg bg-destructive px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
+                    {removing ? "Eliminando…" : "Confirmar eliminación"}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={removable.length > 0 && selected.length === removable.length}
+                    disabled={removable.length === 0}
+                    onChange={(event) => setSelectedIds(event.target.checked ? removable.map(({ id }) => id) : [])} />
+                  Seleccionar todas las disponibles ({removable.length})
+                </label>
+                <button type="button" disabled={!selected.length} onClick={() => setConfirmation(selected)}
+                  className="cursor-pointer rounded-lg bg-destructive px-3 py-2 text-xs font-semibold text-white disabled:opacity-50">
+                  Eliminar seleccionadas ({selected.length})
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {bulkOpen && (
           <BulkEditForm
@@ -649,6 +719,11 @@ function StudentSessionsModal({
                   session={s}
                   teachers={teachers}
                   editing={editingId === s.id}
+                  selection={selecting ? {
+                    checked: selectedIds.includes(s.id),
+                    disabled: !!confirmation || !canRemoveUnusedSession(s, studentId),
+                    onChange: (checked) => setSelectedIds((ids) => checked ? [...ids, s.id] : ids.filter((id) => id !== s.id)),
+                  } : undefined}
                   onEdit={() => setEditingId(s.id)}
                   onCancelEdit={() => setEditingId(null)}
                   onSubmit={async (patch, rescheduled) => {
@@ -671,6 +746,7 @@ function SessionRow({
   session,
   teachers,
   editing,
+  selection,
   onEdit,
   onCancelEdit,
   onSubmit,
@@ -678,6 +754,7 @@ function SessionRow({
   session: ExtSession;
   teachers: ReturnType<typeof USERS.filter>;
   editing: boolean;
+  selection?: { checked: boolean; disabled: boolean; onChange: (checked: boolean) => void };
   onEdit: () => void;
   onCancelEdit: () => void;
   onSubmit: (patch: Partial<ExtSession>, rescheduled: boolean) => Promise<boolean>;
@@ -740,7 +817,13 @@ function SessionRow({
           </div>
         </td>
         <td className="px-4 py-3">
-          <div className="flex justify-end gap-1.5">
+          {selection ? (
+            <div className="flex justify-end p-1.5">
+              <input type="checkbox" aria-label={`Seleccionar sesión del ${dateInput.replace("T", " ")}`}
+                checked={selection.checked} disabled={selection.disabled}
+                onChange={(event) => selection.onChange(event.target.checked)} />
+            </div>
+          ) : <div className="flex justify-end gap-1.5">
             {session.report_submitted_at && (
               <button
                 onClick={() => setReportOpen(true)}
@@ -782,7 +865,7 @@ function SessionRow({
                 onClose={() => setRescheduleOpen(false)}
               />
             )}
-          </div>
+          </div>}
         </td>
       </tr>
     );
