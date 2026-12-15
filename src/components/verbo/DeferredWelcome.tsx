@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { legacyToUuid } from "@/lib/user-id-bridge";
 
-export function DeferredWelcome({ studentId, name, email }: {
-  studentId: string; name: string; email: string;
+export function DeferredWelcome({ studentId, name, email, showStatus = false }: {
+  studentId: string; name: string; email: string; showStatus?: boolean;
 }) {
   const [uuid, setUuid] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -43,7 +43,10 @@ export function DeferredWelcome({ studentId, name, email }: {
   };
 
   if (loading) return <p className="text-xs text-muted-foreground">Checking welcome status…</p>;
-  if (!pending) return error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null;
+  if (!pending) {
+    if (error) return <p role="alert" className="text-xs text-destructive">{error}</p>;
+    return showStatus ? <p role="status" className="text-xs text-muted-foreground">No welcome email pending.</p> : null;
+  }
   return <div className="space-y-2 rounded-xl border border-primary/30 bg-primary/5 p-3">
     <p className="text-sm font-semibold">Welcome email pending for {name}</p>
     <p className="text-xs text-muted-foreground">Send to {email} when the course and materials are ready. This button disappears after the email service accepts the message.</p>
