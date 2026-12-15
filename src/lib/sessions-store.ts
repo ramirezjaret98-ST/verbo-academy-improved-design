@@ -471,6 +471,31 @@ export function createSession(input: Partial<ExtSession> & {
   return createSessionInternal(input);
 }
 
+/** Create an individual recurring schedule in one transaction. */
+export async function createRecurringSessions(
+  studentId: string,
+  teacherId: string,
+  slots: Array<Pick<ExtSession, "date_time" | "duration_minutes" | "teams_link" | "status" | "attendance_sub_status" | "holiday_makeup" | "session_credit">>,
+) {
+  const [studentUuid, teacherUuid] = await Promise.all([
+    legacyToUuid(studentId), legacyToUuid(teacherId),
+  ]);
+  if (!studentUuid || !teacherUuid) throw new Error("Student or teacher account unavailable.");
+  const { error } = await supabase.from("sessions").insert(slots.map((slot) => ({
+    student_id: studentUuid,
+    teacher_id: teacherUuid,
+    date_time: slot.date_time,
+    duration_minutes: slot.duration_minutes,
+    teams_link: slot.teams_link,
+    status: slot.status,
+    attendance_sub_status: slot.attendance_sub_status ?? null,
+    holiday_makeup: slot.holiday_makeup ?? false,
+    session_credit: slot.session_credit === "courtesy" ? "courtesy" : null,
+  })));
+  if (error) throw new Error(error.message);
+  await refreshSessions();
+}
+
 /** Adds one workshop session record to the shared sessions store. */
 export function addWorkshopSession(input: {
   cohortId: string;

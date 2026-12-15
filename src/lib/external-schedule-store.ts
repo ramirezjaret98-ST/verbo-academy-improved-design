@@ -1,7 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import { registerRehydrate } from "./auth-rehydrate";
 import { hydrateUserIdBridge, uuidToLegacySync } from "./user-id-bridge";
-import { academyISO } from "./academy-time";
+import { academyDateTime, academyISO } from "./academy-time";
 import { withTimeout } from "./net-utils";
 
 export interface ExternalBlock {
@@ -95,8 +95,12 @@ export function expandExternalSchedule(data: ExternalSchedule): ExternalOccurren
   return result.sort((a, b) => +new Date(a.date_time) - +new Date(b.date_time));
 }
 
-export async function refreshExternalSchedule(): Promise<void> {
+export async function refreshExternalSchedule(afterCurrent = false): Promise<void> {
   if (inflight) {
+    if (afterCurrent) {
+      await inflight.catch(() => {});
+      return refreshExternalSchedule(true);
+    }
     queued = true;
     return inflight;
   }
@@ -153,7 +157,25 @@ export async function saveExternalOverride(record: ExternalOverride): Promise<vo
     .from("teacher_external_overrides")
     .upsert(payload, { onConflict: "block_id,on_date" });
   if (error) throw new Error(error.message);
-  await refreshExternalSchedule();
+  await refreshExternalSchedule(true);
+}
+
+export async function releaseExternalPeriod(blockIds: number[], from: string, through: string): Promise<number> {
+  await refreshExternalSchedule(true);
+  const now = Date.now();
+  const releases = occurrences.flatMap((occurrence) => {
+    if (!blockIds.includes(occurrence.blockId) || Date.parse(occurrence.date_time) <= now) return [];
+    const date = academyDateTime(occurrence.date_time).slice(0, 10);
+    if (date < from || date > through) return [];
+    return [{ block_id: occurrence.blockId, on_date: occurrence.originalDate, cancelled: true,
+      replacement_date: null, start_min: null, end_min: null }];
+  });
+  if (!releases.length) return 0;
+  const { error } = await supabase.from("teacher_external_overrides")
+    .upsert(releases, { onConflict: "block_id,on_date" });
+  if (error) throw new Error(error.message);
+  await refreshExternalSchedule(true);
+  return releases.length;
 }
 export async function restoreExternalOverride(blockId: number, date: string): Promise<void> {
   const { error } = await supabase
@@ -162,7 +184,7 @@ export async function restoreExternalOverride(blockId: number, date: string): Pr
     .eq("block_id", blockId)
     .eq("on_date", date);
   if (error) throw new Error(error.message);
-  await refreshExternalSchedule();
+  await refreshExternalSchedule(true);
 }
 if (typeof window !== "undefined") {
   registerRehydrate(

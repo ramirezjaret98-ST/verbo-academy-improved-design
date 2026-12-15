@@ -4,9 +4,10 @@ import { useEffect, useMemo, useState } from "react";
 import { USERS, userById } from "@/lib/mock-data";
 import { assignedTeacherIdFor } from "@/lib/assignments-store";
 import { notifySuccess } from "@/lib/notify";
+import { isExternallyBlockedAt, refreshExternalSchedule } from "@/lib/external-schedule-store";
 import {
   loadAllSessions,
-  createSession,
+  createRecurringSessions,
   updateSession,
   updateSessionsBulk,
   subscribeSessions,
@@ -29,6 +30,7 @@ import { effectiveSessionCounts } from "@/lib/groups-store";
 import { CandidatesModal } from "@/components/verbo/CandidatesModal";
 import { RescheduleModal } from "@/components/verbo/RescheduleModal";
 import { SessionReportModal } from "@/components/verbo/SessionReportModal";
+import { ExternalTeacherBlocksManager } from "@/components/verbo/ExternalTeacherBlocks";
 import { loadHolidays } from "@/lib/holidays-store";
 import { computeCurrentProgress } from "@/lib/product-courses-store";
 
@@ -66,27 +68,6 @@ function Page() {
   useEffect(() => subscribeSessions(() => setSessions(loadAllSessions())), []);
   useEffect(() => subscribeStudents(() => forceTick((n) => n + 1)), []);
 
-  // Replaces the old localStorage-era "compute the full array, replace the
-  // whole table" pattern: the store's own Realtime subscription (above)
-  // already keeps `sessions` in sync, so these just dispatch the real
-  // per-row writes. `batch` entries carry a throwaway client-side `id`
-  // (ignored — createSession assigns the real one).
-  const createBatch = (batch: ExtSession[]) => {
-    for (const s of batch) {
-      createSession({
-        student_id: s.student_id,
-        teacher_id: s.teacher_id,
-        date_time: s.date_time,
-        duration_minutes: s.duration_minutes,
-        teams_link: s.teams_link,
-        status: s.status,
-        attendance_sub_status: s.attendance_sub_status,
-        holiday_makeup: s.holiday_makeup,
-        session_credit: s.session_credit,
-      });
-    }
-  };
-
   const [openStudent, setOpenStudent] = useState<string | null>(null);
   const [bulkOpen, setBulkOpen] = useState(true);
 
@@ -99,6 +80,7 @@ function Page() {
         </p>
       </div>
 
+      <ExternalTeacherBlocksManager teachers={teachers} />
       <UnclaimedRequestsBanner />
 
 
@@ -131,7 +113,6 @@ function Page() {
               students={students}
               teachers={teachers}
               existing={sessions}
-              onCreate={createBatch}
             />
           </div>
         )}
@@ -247,12 +228,10 @@ function BulkScheduler({
   students,
   teachers,
   existing,
-  onCreate,
 }: {
   students: ReturnType<typeof USERS.filter>;
   teachers: ReturnType<typeof USERS.filter>;
   existing: ExtSession[];
-  onCreate: (batch: ExtSession[]) => void;
 }) {
   const [studentId, setStudentId] = useState(students[0]?.id ?? "");
   const defaultTeacher = useMemo(
@@ -266,7 +245,11 @@ function BulkScheduler({
   const [endDate, setEndDate] = useState("");
   const [time, setTime] = useState("19:00");
   const [days, setDays] = useState<number[]>([1, 3]); // Mon, Wed
+  const [useDayTimes, setUseDayTimes] = useState(false);
+  const [dayTimes, setDayTimes] = useState<Partial<Record<number, string>>>({});
   const [courtesy, setCourtesy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
 
   const student = students.find((s) => s.id === studentId);
   // Shared source of truth: the student's Video Call Link (Students profile).
@@ -289,117 +272,91 @@ function BulkScheduler({
   ).length;
   const remaining = Math.max(0, (isIndividual ? counts.remaining : counts?.hired ?? 0) - pendingLegacy);
 
-  type GenSlot = { date: Date; holiday: boolean; makeup: boolean };
+  type GenSlot = { dateTime: string; holiday: boolean; makeup: boolean };
   const generated = useMemo<GenSlot[]>(() => {
     if (!startDate || !endDate || days.length === 0) return [];
-    const [hh, mm] = time.split(":").map(Number);
-    const start = new Date(startDate + "T00:00:00");
-    const end = new Date(endDate + "T00:00:00");
+    const timeForDay = (day: number) => (useDayTimes ? dayTimes[day] ?? time : time);
+    if (days.some((day) => !timeForDay(day))) return [];
+    const start = new Date(`${startDate}T00:00:00Z`);
+    const end = new Date(`${endDate}T00:00:00Z`);
     if (end < start) return [];
 
     const holidaySet = new Set(loadHolidays().map((h) => h.date));
-    const localKey = (d: Date) =>
-      `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-
     const out: GenSlot[] = [];
-    for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-      if (days.includes(d.getDay())) {
-        const dt = new Date(d);
-        dt.setHours(hh, mm, 0, 0);
-        out.push({ date: dt, holiday: holidaySet.has(localKey(dt)), makeup: false });
-      }
-    }
-
-    // Append one make-up date past endDate for every holiday hit, cascading
-    // if the make-up itself lands on another holiday.
-    let pending = out.filter((x) => x.holiday).length;
-    let cursor = out.length > 0 ? new Date(out[out.length - 1].date) : new Date(end);
-    let safety = 0;
-    while (pending > 0 && safety < 366) {
-      cursor = new Date(cursor);
-      do {
-        cursor.setDate(cursor.getDate() + 1);
-      } while (!days.includes(cursor.getDay()));
-      const dt = new Date(cursor);
-      dt.setHours(hh, mm, 0, 0);
-      const isHol = holidaySet.has(localKey(dt));
-      out.push({ date: dt, holiday: isHol, makeup: !isHol });
-      if (isHol) pending += 1; // cascade
-      pending -= 1;
-      safety += 1;
+    let pending = 0;
+    let makeupSlots = 0;
+    for (const date = new Date(start); date <= end || (pending > 0 && makeupSlots < 366); date.setUTCDate(date.getUTCDate() + 1)) {
+      const weekday = date.getUTCDay();
+      if (!days.includes(weekday)) continue;
+      const dateKey = date.toISOString().slice(0, 10);
+      const holiday = holidaySet.has(dateKey);
+      const afterRange = date > end;
+      out.push({ dateTime: academyISO(`${dateKey}T${timeForDay(weekday)}`), holiday, makeup: afterRange && !holiday });
+      if (afterRange) {
+        makeupSlots++;
+        if (!holiday) pending--;
+      } else if (holiday) pending++;
     }
     return out;
-  }, [startDate, endDate, days, time]);
+  }, [startDate, endDate, days, time, useDayTimes, dayTimes]);
 
   const holidayHits = generated.filter((g) => g.holiday).length;
   const makeupCount = generated.filter((g) => g.makeup).length;
   const consumingCount = generated.length - holidayHits;
   const overLimit = !scheduleCourtesy && consumingCount > remaining;
 
-  // Summary of dates skipped on the last Assign because the teacher was already
-  // booked with another student at that exact date/time.
-  const [conflictSummary, setConflictSummary] = useState<Date[]>([]);
-  useEffect(() => { setConflictSummary([]); }, [startDate, endDate, time, days, teacherId, studentId]);
+  useEffect(() => { setError(""); }, [startDate, endDate, time, days, useDayTimes, dayTimes, teacherId, studentId]);
 
   const toggleDay = (d: number) =>
     setDays((prev) => (prev.includes(d) ? prev.filter((x) => x !== d) : [...prev, d]));
 
-  const assign = () => {
-    if (!studentId || !teacherId || generated.length === 0 || overLimit) return;
-
-    // Respect the student's contracted session length (same rule the group
-    // bulk scheduler follows); fall back to 60 min when it isn't set.
+  const assign = async () => {
+    if (saving || !studentId || !teacherId || generated.length === 0 || overLimit) return;
     const duration = student?.session_duration ?? 60;
-
-    const isBlocking = (st: ExtSessionStatus) =>
-      !["completed", "absent", "cancelled", "no_show"].includes(st);
-    const conflicts: Date[] = [];
-    const batch: ExtSession[] = [];
-    generated.forEach((slot, i) => {
-      if (slot.holiday) {
-        // Auto-cancelled holiday session — never a real conflict.
-        batch.push({
-          id: `bulk-${Date.now()}-${i}`,
-          student_id: studentId,
-          teacher_id: teacherId,
-          date_time: slot.date.toISOString(),
-          duration_minutes: duration,
-          teams_link: teamsLink,
-          status: "cancelled",
-          attendance_sub_status: "cancelled_holiday",
-        });
+    setSaving(true);
+    setError("");
+    try {
+      await refreshExternalSchedule(true);
+      const current = loadAllSessions();
+      const conflicts = generated.filter(({ dateTime, holiday }) => {
+        const start = Date.parse(dateTime);
+        return current.some((session) => {
+          const booked = Date.parse(session.date_time);
+          if (holiday) return session.student_id === studentId && session.teacher_id === teacherId &&
+            booked === start && session.attendance_sub_status === "cancelled_holiday";
+          return session.teacher_id === teacherId && !session.schedule_hold &&
+            !["completed", "absent", "cancelled", "no_show"].includes(session.status) &&
+            booked < start + duration * 60_000 && booked + session.duration_minutes * 60_000 > start;
+        }) || (!holiday && isExternallyBlockedAt(teacherId, dateTime, duration));
+      });
+      if (conflicts.length) {
+        const dates = conflicts.map(({ dateTime }) => academyDateTime(dateTime).replace("T", " "));
+        setError(`These times are already booked (Mexico City): ${dates.join(", ")}. Adjust the schedule or release the affected in-person reservations before trying again.`);
         return;
       }
-      const clash = existing.some(
-        (x) =>
-          x.teacher_id === teacherId &&
-          x.student_id !== studentId &&
-          !x.schedule_hold && isBlocking(x.status) &&
-          new Date(x.date_time).getTime() === slot.date.getTime(),
-      );
-      if (clash) { conflicts.push(slot.date); return; }
-      batch.push({
-        id: `bulk-${Date.now()}-${i}`,
-        student_id: studentId,
-        teacher_id: teacherId,
-        date_time: slot.date.toISOString(),
+      await createRecurringSessions(studentId, teacherId, generated.map((slot) => ({
+        date_time: slot.dateTime,
         duration_minutes: duration,
         teams_link: teamsLink,
-        status: "scheduled",
-        session_credit: scheduleCourtesy ? "courtesy" : undefined,
-        ...(slot.makeup ? { holiday_makeup: true } : {}),
-      });
-    });
-
-    if (batch.length > 0) onCreate(batch);
-    setConflictSummary(conflicts);
-    if (conflicts.length === 0) { setStartDate(""); setEndDate(""); }
+        status: slot.holiday ? "cancelled" : "scheduled",
+        attendance_sub_status: slot.holiday ? "cancelled_holiday" : undefined,
+        session_credit: !slot.holiday && scheduleCourtesy ? "courtesy" : undefined,
+        holiday_makeup: slot.makeup,
+      })));
+      setStartDate("");
+      setEndDate("");
+      notifySuccess("Recurring schedule saved.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not save the schedule.");
+    } finally {
+      setSaving(false);
+    }
   };
 
 
 
   return (
-    <div className="space-y-5">
+    <fieldset className="min-w-0 space-y-5" disabled={saving}>
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
         <Field label="Student">
           <select className="mt-1.5 w-full cursor-pointer rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring" value={studentId} onChange={(e) => setStudentId(e.target.value)}>
@@ -420,9 +377,6 @@ function BulkScheduler({
         <Field label="End date">
           <input type="date" className="mt-1.5 w-full cursor-pointer rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
         </Field>
-        <Field label="Session start time">
-          <input type="time" className="mt-1.5 w-full cursor-pointer rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground outline-none focus:ring-2 focus:ring-ring" value={time} onChange={(e) => setTime(e.target.value)} />
-        </Field>
       </div>
 
       <Field label="Frequency (days of week)">
@@ -433,6 +387,8 @@ function BulkScheduler({
             return (
               <button
                 key={v}
+                type="button"
+                aria-pressed={active}
                 onClick={() => toggleDay(v)}
                 className="cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors"
                 style={
@@ -447,6 +403,26 @@ function BulkScheduler({
           })}
         </div>
       </Field>
+
+      <label className="flex w-fit cursor-pointer items-center gap-2 text-sm font-medium">
+        <input type="checkbox" checked={useDayTimes} onChange={(event) => setUseDayTimes(event.target.checked)} className="accent-primary" />
+        Set a different start time for each day
+      </label>
+      <div className="flex flex-wrap gap-3">
+        {useDayTimes ? DAY_INDEX.filter((day) => days.includes(day)).map((day) => (
+          <label key={day} className="text-xs font-medium">
+            {DAY_LABELS[DAY_INDEX.indexOf(day)]}
+            <input type="time" className="mt-1 block rounded-lg border border-input bg-background px-3 py-2 text-sm" value={dayTimes[day] ?? time}
+              onChange={(event) => setDayTimes((previous) => ({ ...previous, [day]: event.target.value }))} />
+          </label>
+        )) : (
+          <label className="text-xs font-medium">
+            Session start time
+            <input type="time" className="mt-1 block rounded-lg border border-input bg-background px-3 py-2 text-sm" value={time} onChange={(event) => setTime(event.target.value)} />
+          </label>
+        )}
+      </div>
+      <p className="text-xs text-muted-foreground">Times are in Mexico City.</p>
 
       {isIndividual && (
         <label className="flex w-fit cursor-pointer items-center gap-2 text-sm font-medium">
@@ -486,38 +462,20 @@ function BulkScheduler({
         </div>
       )}
 
-      {conflictSummary.length > 0 && (
-        <div
-          className="flex items-start gap-3 rounded-xl border p-4 text-sm"
-          style={{ backgroundColor: "#fef2f2", borderColor: "#dc2626", color: "#7f1d1d" }}
-        >
-          <AlertTriangle className="mt-0.5 h-4 w-4" style={{ color: "#dc2626" }} />
-          <div>
-            <div className="font-semibold">
-              {conflictSummary.length} session{conflictSummary.length === 1 ? "" : "s"} could not be created — the teacher is already booked at that time.
-            </div>
-            <div className="mt-1 text-xs">
-              Conflicting slots: {conflictSummary
-                .map((d) => d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }))
-                .join(" · ")}
-            </div>
-            <div className="mt-0.5 text-xs">All other dates were scheduled. Change the teacher or time to resolve these, or handle them manually.</div>
-          </div>
-        </div>
-      )}
+      {error && <p role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">{error}</p>}
 
       <div className="flex justify-end">
         <button
           onClick={assign}
-          disabled={overLimit || generated.length === 0 || !studentId || !teacherId}
+          disabled={saving || overLimit || generated.length === 0 || !studentId || !teacherId}
           className="inline-flex cursor-pointer items-center gap-2 rounded-lg px-5 py-2.5 text-sm font-medium text-white shadow-soft transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
           style={{ backgroundColor: "#5fca16" }}
         >
-          <CalendarPlus className="h-4 w-4" /> Assign {generated.length > 0 ? `(${consumingCount}${holidayHits > 0 ? ` +${holidayHits} holiday` : ""})` : ""}
+          <CalendarPlus className="h-4 w-4" /> {saving ? "Saving…" : `Assign${generated.length > 0 ? ` (${consumingCount}${holidayHits > 0 ? ` +${holidayHits} holiday` : ""})` : ""}`}
         </button>
       </div>
 
-    </div>
+    </fieldset>
   );
 }
 
