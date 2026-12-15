@@ -1,11 +1,12 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { Sparkles } from "lucide-react";
 import { CustomUnitAdminPage, type CustomUnitAdminConfig } from "@/components/verbo/CustomUnitAdminBuilder";
 
 export const Route = createFileRoute("/admin/tailored-content")({
   component: Page,
-  validateSearch: (s: Record<string, unknown>) => ({
+  validateSearch: (s: Record<string, unknown>): { student?: string; fromSetup?: boolean } => ({
     student: typeof s.student === "string" ? s.student : undefined,
+    fromSetup: s.fromSetup === true ? true : undefined,
   }),
 });
 
@@ -31,14 +32,23 @@ const TAILORED_CONFIG: CustomUnitAdminConfig = {
 };
 
 function Page() {
-  const { student } = Route.useSearch();
+  const { student, fromSetup } = Route.useSearch();
   const navigate = useNavigate();
-  return (
+  const builder = (
     <CustomUnitAdminPage
       config={TAILORED_CONFIG}
       studentId={student}
       onSelectStudent={(id) => navigate({ to: "/admin/tailored-content", search: { student: id } })}
       onBack={() => navigate({ to: "/admin/tailored-content", search: () => ({ student: undefined }) })}
     />
+  );
+  if (!student || !fromSetup) return builder;
+  return (
+    <div className="space-y-4">
+      <Link to="/admin/students" search={{ setup: student }} className="inline-flex text-sm font-semibold text-primary hover:underline">
+        Back to visual setup
+      </Link>
+      {builder}
+    </div>
   );
 }

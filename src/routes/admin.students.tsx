@@ -62,6 +62,7 @@ import { useAuth } from "@/lib/auth";
 import { ExternalTeacherBlocksManager } from "@/components/verbo/ExternalTeacherBlocks";
 import { getAdminType } from "@/lib/admin-roles";
 import { DeferredWelcome } from "@/components/verbo/DeferredWelcome";
+import { AdminStudentSetup } from "@/components/verbo/AdminStudentSetup";
 import { loadCourses, subscribeCourses, type CourseLevel } from "@/lib/product-courses-store";
 import { closeStudentReport, reportsForStudent, subscribeStudentReports } from "@/lib/student-reports-store";
 import { deleteUserAccount } from "@/lib/user-deletion";
@@ -82,10 +83,11 @@ import {
 
 export const Route = createFileRoute("/admin/students")({
   component: Page,
-  validateSearch: (s: Record<string, unknown>): { new?: boolean; student?: string; tab?: "reports" } => ({
+  validateSearch: (s: Record<string, unknown>): { new?: boolean; student?: string; tab?: "reports"; setup?: string } => ({
     new: s.new === true || s.new === "true" || s.new === "1",
     student: typeof s.student === "string" ? s.student : undefined,
     tab: s.tab === "reports" ? "reports" : undefined,
+    setup: typeof s.setup === "string" && s.setup ? s.setup : undefined,
   }),
 });
 
@@ -166,12 +168,15 @@ function computeNextPayment(u: User): Date | null {
 // PAGE
 // ===========================================================================
 function Page() {
-  const { new: openNew, student: focusStudent, tab: focusTab } = Route.useSearch();
+  const { new: openNew, student: focusStudent, tab: focusTab, setup } = Route.useSearch();
   const navigate = Route.useNavigate();
   const [, forceTick] = useState(0);
   const [detail, setDetail] = useState<User | null>(null);
   const [detailTab, setDetailTab] = useState<Tab>("overview");
   const [formFor, setFormFor] = useState<User | "new" | null>(null);
+  const setupStudent = setup && setup !== "new"
+    ? USERS.find((student) => student.role === "student" && student.id === setup)
+    : undefined;
 
   useEffect(() => {
     const overrides = readProfileOverrides();
@@ -195,6 +200,7 @@ function Page() {
 
   // Deep-link handling from the Admin Overview Quick Actions / snapshot links.
   useEffect(() => {
+    if (setup) return;
     if (openNew) {
       setFormFor("new");
       navigate({ search: {}, replace: true });
@@ -207,7 +213,7 @@ function Page() {
       navigate({ search: {}, replace: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openNew, focusStudent, focusTab]);
+  }, [openNew, focusStudent, focusTab, setup]);
 
   const allStudents = USERS.filter((u) => u.role === "student");
   // Group members also appear here as their own cards (read/manage individually);
@@ -311,6 +317,7 @@ function Page() {
     // just above) has to exist before this can resolve.
     if (teacherId) setAssignment(u.id, teacherId);
     notifySuccess(`${u.name} created successfully.`);
+    if (setup) void navigate({ search: { setup: u.id } });
   };
 
   const handleUpdate = async (u: User, teacherId?: string, _sendWelcomeEmail?: boolean, clubPackage?: ClubPackageCommand) => {
@@ -392,6 +399,50 @@ function Page() {
     return result;
   };
 
+  const studentModals = <>
+      {detail && (
+        <StudentDetailModal
+          student={detail}
+          initialTab={detailTab}
+          teachers={teachers}
+          onClose={() => setDetail(null)}
+          onUpdate={handleDetailUpdate}
+          onDelete={handleDelete}
+          onEdit={() => { const s = detail; setDetail(null); setFormFor(s); }}
+        />
+      )}
+
+      {formFor && (
+        <StudentFormModal
+          initial={formFor === "new" ? null : formFor}
+          teachers={teachers}
+          onClose={() => setFormFor(null)}
+          onSave={formFor === "new" ? handleRegister : handleUpdate}
+        />
+      )}
+  </>;
+
+  if (setup) {
+    return (
+      <>
+        <AdminStudentSetup
+          student={setupStudent}
+          students={allStudents}
+          teachers={teachers}
+          selectedId={setup}
+          onSelect={(id) => void navigate({ search: { setup: id || "new" }, replace: true })}
+          onRegister={() => setFormFor("new")}
+          onOpenProfile={() => {
+            if (!setupStudent) return;
+            setDetailTab("overview");
+            setDetail(setupStudent);
+          }}
+        />
+        {studentModals}
+      </>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -401,6 +452,9 @@ function Page() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <ExternalTeacherBlocksManager teachers={teachers} />
+          <GhostButton type="button" onClick={() => void navigate({ search: { setup: "new" } })}>
+            <CalendarDays className="h-4 w-4" /> Visual setup
+          </GhostButton>
           <button
             onClick={() => setFormFor("new")}
             className="inline-flex items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground shadow-sm transition-opacity hover:opacity-90"
@@ -508,26 +562,7 @@ function Page() {
         </div>
       )}
 
-      {detail && (
-        <StudentDetailModal
-          student={detail}
-          initialTab={detailTab}
-          teachers={teachers}
-          onClose={() => setDetail(null)}
-          onUpdate={handleDetailUpdate}
-          onDelete={handleDelete}
-          onEdit={() => { const s = detail; setDetail(null); setFormFor(s); }}
-        />
-      )}
-
-      {formFor && (
-        <StudentFormModal
-          initial={formFor === "new" ? null : formFor}
-          teachers={teachers}
-          onClose={() => setFormFor(null)}
-          onSave={formFor === "new" ? handleRegister : handleUpdate}
-        />
-      )}
+      {studentModals}
     </div>
   );
 }
