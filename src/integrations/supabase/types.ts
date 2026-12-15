@@ -4106,6 +4106,10 @@ export type Database = {
         Args: { p_request_id: number; p_penalty: number }
         Returns: undefined
       }
+      admin_remove_unused_sessions: {
+        Args: { p_student_id: string; p_sessions: Json }
+        Returns: number
+      }
       admin_update_sessions: {
         Args: { p_updates: Json }
         Returns: number

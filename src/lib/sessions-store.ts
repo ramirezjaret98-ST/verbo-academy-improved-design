@@ -75,6 +75,7 @@ export interface ReportAdminEdit {
 export interface ExtSession {
   is_sales_demo?: boolean;
   id: string;
+  updated_at?: string;
   student_id: string;
   teacher_id: string;
   date_time: string; // ISO
@@ -196,6 +197,7 @@ function mapSessionRow(row: SessionRow, members: MemberStatusRow[], edits: Admin
 
   return {
     id: String(row.id),
+    updated_at: row.updated_at,
     student_id: row.student_id ? uuidToLegacySync(row.student_id) : "",
     teacher_id: uuidToLegacySync(row.teacher_id),
     date_time: row.date_time,
@@ -342,6 +344,39 @@ export function upcomingCourtesySessions(studentId: string, sessions: readonly E
 export function loadAllSessions(): ExtSession[] {
   if (!hydrated) void hydrate();
   return sessionsCache;
+}
+
+export function canRemoveUnusedSession(session: ExtSession, studentId: string): boolean {
+  return session.student_id === studentId && !!session.updated_at &&
+    !session.group_id && !session.workshop_cohort_id && !session.workshop_template_id &&
+    !session.is_sales_demo && (!session.origin || session.origin === "course") &&
+    ["scheduled", "ready", "rescheduled", "rearranged", "delayed"].includes(session.status) &&
+    !session.report_locked && !session.report_submitted_at && !session.report_pdf_url &&
+    !session.report_content && session.student_rating == null &&
+    !session.student_connected_at && !session.teacher_connected_at &&
+    !Object.keys(session.member_statuses ?? {}).length && !session.report_admin_edits?.length;
+}
+
+export async function removeUnusedSessions(studentId: string, sessions: ExtSession[]): Promise<number | null> {
+  try {
+    const studentUuid = await legacyToUuid(studentId);
+    if (!studentUuid) throw new Error("Student not found.");
+    const { data, error } = await supabase.rpc("admin_remove_unused_sessions", {
+      p_student_id: studentUuid,
+      p_sessions: sessions.map(({ id, updated_at }) => ({ id, updated_at: updated_at ?? null })),
+    });
+    if (error) throw error;
+    if (data !== sessions.length) throw new Error("Couldn't verify the session removal. Refresh and review the schedule.");
+    const removedIds = new Set(sessions.map(({ id }) => id));
+    sessionsCache = sessionsCache.filter(({ id }) => !removedIds.has(id));
+    notify();
+    await refreshSessions();
+    return data;
+  } catch (error) {
+    void refreshSessions();
+    notifyError((error as { message?: string })?.message ?? "Could not remove the selected sessions.");
+    return null;
+  }
 }
 
 /** Persist one admin batch atomically; the server owns the single email summary. */
