@@ -1,7 +1,7 @@
 import type { SessionReportContent } from "@/lib/session-report-content";
 import { createFileRoute } from "@tanstack/react-router";
-import { useAuth } from "@/lib/auth";
-import { ExternalTeacherBlocks } from "@/components/verbo/ExternalTeacherBlocks";
+import { ExternalTeacherBlocksManager } from "@/components/verbo/ExternalTeacherBlocks";
+import { subscribeExternalSchedule } from "@/lib/external-schedule-store";
 import { ExternalOccurrenceEditor } from "@/components/verbo/ExternalOccurrenceEditor";
 import { useEffect, useMemo, useState } from "react";
 import { CalendarDays, X, Video, FileText, CalendarClock, RefreshCcw, ClipboardList, NotebookPen, Pencil, UserCheck } from "lucide-react";
@@ -9,7 +9,7 @@ import { USERS, userById, type Session } from "@/lib/mock-data";
 import { subscribeStudents } from "@/lib/students-store";
 import { subscribeTeachers } from "@/lib/teacher-model";
 import { notifySuccess } from "@/lib/notify";
-import { Card, GhostButton, PrimaryButton, AccentModal } from "@/components/verbo/ui";
+import { Card, GhostButton, PrimaryButton } from "@/components/verbo/ui";
 import { CalendarView } from "@/components/verbo/CalendarView";
 import { AdminScheduleAcknowledgements } from "@/components/verbo/AdminScheduleAcknowledgements";
 import {
@@ -68,8 +68,6 @@ export const Route = createFileRoute("/admin/calendar")({
 });
 
 function Page() {
-  const { user: admin } = useAuth();
-  const [managePresencial, setManagePresencial] = useState(false);
   const { studentId: studentIdParam, teacherId: teacherIdParam, highlight: highlightParam } = Route.useSearch();
   const [teacherId, setTeacherId] = useState(teacherIdParam ?? "");
   const [studentId, setStudentId] = useState(studentIdParam ?? "");
@@ -81,6 +79,7 @@ function Page() {
   // can reschedule / change status directly, the calendar needs to reflect
   // that (and any other admin's edits) without a manual refresh.
   useEffect(() => subscribeSessions(() => setTick((n) => n + 1)), []);
+  useEffect(() => subscribeExternalSchedule(() => setTick((n) => n + 1)), []);
   // 2026-08-26 fix: `teachers`/`students` below used to be memoized with an
   // empty dep array — frozen forever after the first render, AND never
   // pruned the hidden demo people from mock-data.ts (a deletion made on
@@ -117,14 +116,7 @@ function Page() {
       </div>
 
       <AdminScheduleAcknowledgements />
-      {admin?.admin_type === "super_admin" && <div>
-        <GhostButton disabled={!teacherId} onClick={() => setManagePresencial(true)}>Administrar presenciales</GhostButton>
-        {!teacherId && <p className="mt-1 text-xs text-muted-foreground">Selecciona un profesor para editar sus horarios presenciales.</p>}
-      </div>}
-      {managePresencial && teacherId && <AccentModal background="#7c3aed" iconTint="#6d28d9"
-        eyebrow="Horarios reservados" title="Clases presenciales · P" maxWidth="max-w-3xl" onClose={() => setManagePresencial(false)}>
-        <div className="p-4"><ExternalTeacherBlocks teacherId={teacherId} /></div>
-      </AccentModal>}
+      <ExternalTeacherBlocksManager teachers={teachers} initialTeacherId={teacherId} />
 
       <Card>
         <div className="grid gap-4 md:grid-cols-2">

@@ -59,6 +59,7 @@ import { invalidateUserIdBridge, legacyToUuid } from "@/lib/user-id-bridge";
 import { RotateCcw, Unlock as UnlockIcon, Lock as LockIcon, Trophy } from "lucide-react";
 import { ResetPasswordModal } from "@/components/verbo/ResetPasswordModal";
 import { useAuth } from "@/lib/auth";
+import { ExternalTeacherBlocksManager } from "@/components/verbo/ExternalTeacherBlocks";
 import { getAdminType } from "@/lib/admin-roles";
 import { DeferredWelcome } from "@/components/verbo/DeferredWelcome";
 import { loadCourses, subscribeCourses, type CourseLevel } from "@/lib/product-courses-store";
@@ -393,17 +394,20 @@ function Page() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-foreground">Students</h1>
           <p className="mt-1 text-sm text-muted-foreground">Register, manage and monitor student memberships.</p>
         </div>
-        <button
-          onClick={() => setFormFor("new")}
-          className="inline-flex items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground shadow-sm transition-opacity hover:opacity-90"
-        >
-          <Plus className="h-4 w-4" /> Register student
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <ExternalTeacherBlocksManager teachers={teachers} />
+          <button
+            onClick={() => setFormFor("new")}
+            className="inline-flex items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground shadow-sm transition-opacity hover:opacity-90"
+          >
+            <Plus className="h-4 w-4" /> Register student
+          </button>
+        </div>
       </div>
 
       {/* Filters & search bar */}
